@@ -483,6 +483,11 @@ async function redirect(req, res, next) {
     return res.redirect(domain?.homepage || "/404");
   }
 
+  // 3.5. If link is expired, treat it as not found
+  if (link.expire_in && utils.parseDatetime(link.expire_in) <= new Date()) {
+    return res.redirect(domain?.homepage || "/404");
+  }
+
   // 4. If link is banned, redirect to banned page.
   if (link.banned) {
     return res.redirect("/banned");
@@ -551,6 +556,11 @@ async function redirectProtected(req, res) {
 
   // 2. Throw error if no link
   if (!link || !link.password) {
+    throw new CustomError("Couldn't find the link.", 400);
+  }
+
+  // 2.5. If link is expired, treat it as not found
+  if (link.expire_in && utils.parseDatetime(link.expire_in) <= new Date()) {
     throw new CustomError("Couldn't find the link.", 400);
   }
 
