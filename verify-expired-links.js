@@ -1,9 +1,13 @@
 process.env.JWT_SECRET = "test_secret_key_for_verification_only";
 process.env.DB_FILENAME = "db/test_data";
+process.env.REDIS_ENABLED = "false";
 
+const path = require("path");
 const knex = require("./server/knex");
 const query = require("./server/queries");
 const utils = require("./server/utils");
+
+const visitProcessor = require(path.resolve(__dirname, "./server/queues/visit.js"));
 
 async function runMigrations() {
   console.log("[步骤 1] 运行数据库迁移...");
@@ -46,7 +50,7 @@ async function createTestData() {
       role: "user",
     },
     "*"
-  ).then((result) => {
+  ).then(async (result) => {
     if (typeof result[0] === "number") {
       return knex("users").where("id", result[0]).first();
     }
@@ -154,6 +158,8 @@ function createMockRes() {
     renderedData: null,
     sentData: null,
     headers: {},
+    visitCalled: false,
+    visitData: null,
 
     redirect(target) {
       res.redirected = true;
@@ -186,7 +192,16 @@ function createMockRes() {
   return res;
 }
 
-async function testRedirectFunction(linkData, testName, expectedRedirect, isCustomDomain = false, domainData = null) {
+async function getVisitStats(linkId) {
+  const visitsResult = await knex("visits").where("link_id", linkId).count("* as count").first();
+  const linkResult = await knex("links").where("id", linkId).first();
+  return {
+    visitCount: parseInt(visitsResult.count),
+    linkVisitCount: linkResult ? linkResult.visit_count || 0,
+  };
+}
+
+async function testRedirectFunction(linkData, testName, expectedRedirect, shouldHaveNewVisits, isCustomDomain = false, domainData = null) {
   console.log(`  [测试] ${testName}`);
   console.log(`    短链地址: ${linkData.address}`);
   console.log(`    目标地址: ${linkData.target}`);
@@ -196,9 +211,9 @@ async function testRedirectFunction(linkData, testName, expectedRedirect, isCust
   const isExpired = linkData.expire_in && utils.parseDatetime(linkData.expire_in) <= new Date();
   console.log(`    是否过期: ${isExpired ? "是" : "否"}`);
 
-  const initialVisits = await knex("visits").where("link_id", linkData.id).count("* as count").first();
-  const initialVisitCount = parseInt(initialVisits.count);
-  console.log(`    初始访问统计数: ${initialVisitCount}`);
+  const initialStats = await getVisitStats(linkData.id);
+  console.log(`    初始 visits 表记录数: ${initialStats.visitCount}`);
+  console.log(`    初始 links.visit_count: ${initialStats.linkVisitCount}`);
 
   const req = createMockReq({
     id: linkData.address,
@@ -206,23 +221,47 @@ async function testRedirectFunction(linkData, testName, expectedRedirect, isCust
   });
   const res = createMockRes();
 
+  const originalQueue = require("./server/queues");
+  let visitCallData = null;
+  
+  const mockVisitAdd = async (data) => {
+    visitCallData = data;
+    await visitProcessor({ data });
+  };
+
+  originalQueue.visit.add = mockVisitAdd;
+
   const linksHandler = require("./server/handlers/links.handler");
+  
+  let testError = null;
   try {
     await linksHandler.redirect(req, res, () => {});
 
     console.log(`    实际跳转目标: ${res.redirectTarget || "无跳转"}`);
     console.log(`    预期跳转目标: ${expectedRedirect}`);
+    console.log(`    queue.visit.add 被调用: ${visitCallData !== null ? "是" : "否"}`);
 
-    const finalVisits = await knex("visits").where("link_id", linkData.id).count("* as count").first();
-    const finalVisitCount = parseInt(finalVisits.count);
-    const newVisits = finalVisitCount - initialVisitCount;
-    console.log(`    新增访问统计数: ${newVisits}`);
+    const finalStats = await getVisitStats(linkData.id);
+    const newVisits = finalStats.visitCount - initialStats.visitCount;
+    const newLinkVisitCount = finalStats.linkVisitCount - initialStats.linkVisitCount;
+    
+    console.log(`    最终 visits 表记录数: ${finalStats.visitCount}`);
+    console.log(`    最终 links.visit_count: ${finalStats.linkVisitCount}`);
+    console.log(`    新增 visits 记录数: ${newVisits}`);
+    console.log(`    新增 links.visit_count: ${newLinkVisitCount}`);
 
     const redirectedCorrectly = res.redirectTarget === expectedRedirect;
-    const noNewVisitsWhenExpired = !isExpired || newVisits === 0;
-    const hasNewVisitsWhenActive = isExpired || newVisits >= 0;
+    
+    let visitAssertionPassed = false;
+    if (shouldHaveNewVisits) {
+      visitAssertionPassed = newVisits > 0 && newLinkVisitCount > 0;
+      console.log(`    断言: 新增 visit > 0 && 新增 visit_count > 0: ${visitAssertionPassed ? "✓ 通过" : "✗ 失败"}`);
+    } else {
+      visitAssertionPassed = newVisits === 0 && newLinkVisitCount === 0 && visitCallData === null;
+      console.log(`    断言: 新增 visit = 0 && 新增 visit_count = 0 && queue.visit.add 未被调用: ${visitAssertionPassed ? "✓ 通过" : "✗ 失败"}`);
+    }
 
-    const passed = redirectedCorrectly && noNewVisitsWhenExpired && hasNewVisitsWhenActive;
+    const passed = redirectedCorrectly && visitAssertionPassed;
 
     if (passed) {
       console.log(`    结果: ✓ 通过`);
@@ -231,8 +270,15 @@ async function testRedirectFunction(linkData, testName, expectedRedirect, isCust
       if (!redirectedCorrectly) {
         console.log(`      - 跳转目标不正确`);
       }
-      if (isExpired && newVisits > 0) {
-        console.log(`      - 过期短链不应该新增访问统计`);
+      if (!visitAssertionPassed) {
+        if (shouldHaveNewVisits) {
+          console.log(`      - 未过期短链应该新增访问统计`);
+        } else {
+          console.log(`      - 过期短链不应该新增访问统计`);
+          if (visitCallData !== null) {
+            console.log(`      - 错误: queue.visit.add 被调用了`);
+          }
+        }
       }
     }
     console.log();
@@ -241,11 +287,16 @@ async function testRedirectFunction(linkData, testName, expectedRedirect, isCust
       passed,
       isExpired,
       redirectedCorrectly,
+      visitAssertionPassed,
       newVisits,
+      newLinkVisitCount,
+      visitCalled: visitCallData,
       actualRedirect: res.redirectTarget,
       expectedRedirect,
+      shouldHaveNewVisits,
     };
   } catch (error) {
+    testError = error;
     console.log(`    错误: ${error.message}`);
     console.log(`    结果: ✗ 失败\n`);
     return { passed: false, error: error.message };
@@ -258,58 +309,70 @@ async function runTests(testData) {
   const results = [];
 
   console.log("=== 测试1: 未过期短链 ===");
+  console.log("  预期: 跳转到目标地址，新增 visit 数量 > 0\n");
   results.push(
     await testRedirectFunction(
       testData.nonExpiredLink,
-      "未过期短链应正常跳转",
-      testData.nonExpiredLink.target
+      "未过期短链应正常跳转并记录统计",
+      testData.nonExpiredLink.target,
+      true
     )
   );
 
   console.log("=== 测试2: 已过期短链(1小时前) ===");
+  console.log("  预期: 重定向到 /404，新增 visit 数量 = 0\n");
   results.push(
     await testRedirectFunction(
       testData.expiredLink,
-      "已过期短链应重定向到404",
-      "/404"
+      "已过期短链应重定向到404且不记录统计",
+      "/404",
+      false
     )
   );
 
   console.log("=== 测试3: 刚过期短链(1秒前) ===");
+  console.log("  预期: 重定向到 /404，新增 visit 数量 = 0\n");
   results.push(
     await testRedirectFunction(
       testData.justExpiredLink,
-      "刚过期短链应重定向到404",
-      "/404"
+      "刚过期短链应重定向到404且不记录统计",
+      "/404",
+      false
     )
   );
 
   console.log("=== 测试4: 无过期时间短链 ===");
+  console.log("  预期: 跳转到目标地址，新增 visit 数量 > 0\n");
   results.push(
     await testRedirectFunction(
       testData.noExpiryLink,
-      "无过期时间短链应正常跳转",
-      testData.noExpiryLink.target
+      "无过期时间短链应正常跳转并记录统计",
+      testData.noExpiryLink.target,
+      true
     )
   );
 
   console.log("=== 测试5: 自定义域名下的未过期短链 ===");
+  console.log("  预期: 跳转到目标地址，新增 visit 数量 > 0\n");
   results.push(
     await testRedirectFunction(
       testData.customDomainActiveLink,
-      "自定义域名未过期短链应正常跳转",
+      "自定义域名未过期短链应正常跳转并记录统计",
       testData.customDomainActiveLink.target,
+      true,
       true,
       testData.customDomain
     )
   );
 
   console.log("=== 测试6: 自定义域名下的过期短链 ===");
+  console.log("  预期: 重定向到域名首页，新增 visit 数量 = 0\n");
   results.push(
     await testRedirectFunction(
       testData.customDomainExpiredLink,
-      "自定义域名过期短链应重定向到域名首页",
+      "自定义域名过期短链应重定向到域名首页且不记录统计",
       testData.customDomain.homepage,
+      false,
       true,
       testData.customDomain
     )
@@ -327,12 +390,12 @@ function printSummary(results) {
   const failed = results.filter((r) => !r.passed).length;
 
   const testNames = [
-    "测试1: 未过期短链正常跳转",
-    "测试2: 已过期短链(1小时前)重定向404",
-    "测试3: 刚过期短链(1秒前)重定向404",
-    "测试4: 无过期时间短链正常跳转",
-    "测试5: 自定义域名未过期短链正常跳转",
-    "测试6: 自定义域名过期短链重定向到域名首页",
+    "测试1: 未过期短链: 跳转目标 + 新增 visit > 0",
+    "测试2: 已过期短链(1小时前): 重定向404 + 新增 visit = 0",
+    "测试3: 刚过期短链(1秒前): 重定向404 + 新增 visit = 0",
+    "测试4: 无过期时间短链: 跳转目标 + 新增 visit > 0",
+    "测试5: 自定义域名未过期短链: 跳转目标 + 新增 visit > 0",
+    "测试6: 自定义域名过期短链: 重定向域名首页 + 新增 visit = 0",
   ];
 
   results.forEach((result, index) => {
@@ -345,7 +408,10 @@ function printSummary(results) {
         console.log(`    实际跳转: ${result.actualRedirect}`);
         console.log(`    预期跳转: ${result.expectedRedirect}`);
         console.log(`    是否过期: ${result.isExpired ? "是" : "否"}`);
-        console.log(`    新增统计: ${result.newVisits}`);
+        console.log(`    新增 visits: ${result.newVisits}`);
+        console.log(`    新增 visit_count: ${result.newLinkVisitCount}`);
+        console.log(`    跳转断言: ${result.redirectedCorrectly ? "通过" : "失败"}`);
+        console.log(`    统计断言: ${result.visitAssertionPassed ? "通过" : "失败"}`);
       }
     }
   });
@@ -356,10 +422,11 @@ function printSummary(results) {
 
   if (failed === 0) {
     console.log("✓ 所有测试通过！过期短链访问逻辑修复成功。");
-    console.log("  - 过期短链不会跳转到目标地址");
-    console.log("  - 过期短链不会新增访问统计");
-    console.log("  - 未过期短链正常跳转并记录统计");
-    console.log("  - 自定义域名下过期短链走域名首页或404");
+    console.log("  ✓ 过期短链不会跳转到目标地址");
+    console.log("  ✓ 过期短链不会新增 visit 统计");
+    console.log("  ✓ 过期短链不会调用 queue.visit.add()");
+    console.log("  ✓ 未过期短链正常跳转并记录统计");
+    console.log("  ✓ 自定义域名下过期短链走域名首页或 404");
   } else {
     console.log("✗ 部分测试失败，请检查修复逻辑。");
   }
