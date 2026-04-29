@@ -8,13 +8,10 @@ process.env.DISALLOW_ANONYMOUS_LINKS = "false";
 process.env.PORT = "3999";
 
 const express = require("express");
-const { body, param, validationResult } = require("express-validator");
 const bcrypt = require("bcryptjs");
 
-const env = require("../env");
 const knex = require("../knex");
 const query = require("../queries");
-const utils = require("../utils");
 const validators = require("../handlers/validators.handler");
 const helpers = require("../handlers/helpers.handler");
 const linkHandler = require("../handlers/links.handler");
@@ -144,6 +141,23 @@ async function makeRequest(method, path, body = null, token = null) {
   });
 }
 
+function isPreservedUrlError(errorMsg) {
+  if (!errorMsg) return false;
+  const msg = errorMsg.toLowerCase();
+  return msg.includes("can't use this custom") || 
+         msg.includes("cannot use this custom") ||
+         msg.includes("reserved") ||
+         msg.includes("preserved");
+}
+
+function isConflictError(errorMsg) {
+  if (!errorMsg) return false;
+  const msg = errorMsg.toLowerCase();
+  return msg.includes("already in use") || 
+         msg.includes("already exists") ||
+         msg.includes("conflict");
+}
+
 async function runTests() {
   console.log("=== 开始运行集成测试 ===\n");
 
@@ -271,15 +285,14 @@ async function testPreservedUrlsInCreate() {
     assert.strictEqual(
       response.status, 
       400, 
-      `创建 ${testCase.desc} 应该失败，实际状态码: ${response.status}`
+      `[创建保留路径] ${testCase.desc} (${testCase.code}) 应该返回 400，实际返回 ${response.status}，响应: ${JSON.stringify(response.body)}`
     );
     
     const errorMsg = response.body?.error || "";
-    const isPreservedError = 
-      errorMsg.includes("can't use this custom URL") || 
-      errorMsg.includes("can't use this custom url") ||
-      errorMsg.toLowerCase().includes("preserved") ||
-      errorMsg.toLowerCase().includes("reserved");
+    assert.ok(
+      isPreservedUrlError(errorMsg),
+      `[创建保留路径] ${testCase.desc} (${testCase.code}) 错误信息应该是保留路径相关错误，实际错误: "${errorMsg}"`
+    );
     
     console.log(`   ✓ ${testCase.desc} (${testCase.code}) 被正确拒绝: ${errorMsg}`);
   }
@@ -292,7 +305,7 @@ async function testPreservedUrlsInCreate() {
   assert.strictEqual(
     validResponse.status, 
     201, 
-    `创建有效短码应该成功，实际状态码: ${validResponse.status}, 错误: ${JSON.stringify(validResponse.body)}`
+    `[创建有效短码] 应该返回 201，实际返回 ${validResponse.status}，响应: ${JSON.stringify(validResponse.body)}`
   );
   console.log("   ✓ 有效短码 MyValidCode123 创建成功");
 
@@ -307,7 +320,11 @@ async function testPreservedUrlsInEdit() {
     customurl: "EditTestOriginal"
   }, testToken);
   
-  assert.strictEqual(createResponse.status, 201, "创建测试链接失败");
+  assert.strictEqual(
+    createResponse.status, 
+    201, 
+    `[编辑保留路径] 创建测试链接失败，状态码: ${createResponse.status}，响应: ${JSON.stringify(createResponse.body)}`
+  );
   const linkId = createResponse.body.id;
   
   const preservedCases = [
@@ -327,10 +344,16 @@ async function testPreservedUrlsInEdit() {
     assert.strictEqual(
       response.status, 
       400, 
-      `编辑为 ${testCase.desc} 应该失败，实际状态码: ${response.status}`
+      `[编辑保留路径] 编辑为 ${testCase.desc} (${testCase.code}) 应该返回 400，实际返回 ${response.status}，响应: ${JSON.stringify(response.body)}`
     );
     
-    console.log(`   ✓ 编辑为 ${testCase.desc} (${testCase.code}) 被正确拒绝`);
+    const errorMsg = response.body?.error || "";
+    assert.ok(
+      isPreservedUrlError(errorMsg),
+      `[编辑保留路径] ${testCase.desc} (${testCase.code}) 错误信息应该是保留路径相关错误，实际错误: "${errorMsg}"`
+    );
+    
+    console.log(`   ✓ 编辑为 ${testCase.desc} (${testCase.code}) 被正确拒绝: ${errorMsg}`);
   }
 
   console.log("   ✓ 所有编辑时系统路径测试通过\n");
@@ -344,7 +367,11 @@ async function testCaseInsensitiveConflictInCreate() {
     customurl: "MyCaseTest"
   }, testToken);
   
-  assert.strictEqual(response1.status, 201, "创建第一个链接失败");
+  assert.strictEqual(
+    response1.status, 
+    201, 
+    `[创建冲突检测] 创建第一个链接失败，状态码: ${response1.status}，响应: ${JSON.stringify(response1.body)}`
+  );
   console.log("   ✓ 创建链接 MyCaseTest 成功");
   
   const conflictCases = [
@@ -363,14 +390,14 @@ async function testCaseInsensitiveConflictInCreate() {
     assert.strictEqual(
       response.status, 
       400, 
-      `创建 ${testCase.desc} (${testCase.code}) 应该冲突，实际状态码: ${response.status}`
+      `[创建冲突检测] 创建 ${testCase.desc} (${testCase.code}) 应该返回 400，实际返回 ${response.status}，响应: ${JSON.stringify(response.body)}`
     );
     
     const errorMsg = response.body?.error || "";
-    const isConflictError = 
-      errorMsg.includes("already in use") || 
-      errorMsg.includes("已存在") ||
-      errorMsg.toLowerCase().includes("conflict");
+    assert.ok(
+      isConflictError(errorMsg),
+      `[创建冲突检测] ${testCase.desc} (${testCase.code}) 错误信息应该是冲突相关错误，实际错误: "${errorMsg}"`
+    );
     
     console.log(`   ✓ ${testCase.desc} (${testCase.code}) 正确检测到冲突: ${errorMsg}`);
   }
@@ -383,7 +410,7 @@ async function testCaseInsensitiveConflictInCreate() {
   assert.strictEqual(
     noConflictResponse.status, 
     201, 
-    `创建不同短码应该成功，实际状态码: ${noConflictResponse.status}`
+    `[创建冲突检测] 创建不同短码应该返回 201，实际返回 ${noConflictResponse.status}，响应: ${JSON.stringify(noConflictResponse.body)}`
   );
   console.log("   ✓ 不同短码 DifferentCode 创建成功，无冲突");
 
@@ -414,7 +441,7 @@ async function testDifferentDomainsCanUseSameCode() {
   assert.strictEqual(
     response1.status, 
     201, 
-    `在 domain1 创建链接失败，状态码: ${response1.status}, 错误: ${JSON.stringify(response1.body)}`
+    `[域名隔离] 在 domain1 创建链接失败，状态码: ${response1.status}，响应: ${JSON.stringify(response1.body)}`
   );
   console.log("   ✓ 在 domain1.example.com 创建 SharedShortCode 成功");
   
@@ -427,7 +454,7 @@ async function testDifferentDomainsCanUseSameCode() {
   assert.strictEqual(
     response2.status, 
     201, 
-    `在 domain2 创建相同短码应该成功，状态码: ${response2.status}, 错误: ${JSON.stringify(response2.body)}`
+    `[域名隔离] 在 domain2 创建相同短码应该返回 201，实际返回 ${response2.status}，响应: ${JSON.stringify(response2.body)}`
   );
   console.log("   ✓ 在 domain2.example.com 创建相同 SharedShortCode 成功");
   
@@ -439,7 +466,7 @@ async function testDifferentDomainsCanUseSameCode() {
   assert.strictEqual(
     response3.status, 
     201, 
-    `在默认域名创建相同短码应该成功，状态码: ${response3.status}, 错误: ${JSON.stringify(response3.body)}`
+    `[域名隔离] 在默认域名创建相同短码应该返回 201，实际返回 ${response3.status}，响应: ${JSON.stringify(response3.body)}`
   );
   console.log("   ✓ 在默认域名创建相同 SharedShortCode 成功");
   
@@ -452,9 +479,16 @@ async function testDifferentDomainsCanUseSameCode() {
   assert.strictEqual(
     conflictResponse.status, 
     400, 
-    `在同一域名创建大小写变体应该冲突，实际状态码: ${conflictResponse.status}`
+    `[域名隔离] 在同一域名创建大小写变体应该返回 400，实际返回 ${conflictResponse.status}，响应: ${JSON.stringify(conflictResponse.body)}`
   );
-  console.log("   ✓ 在同一域名创建大小写变体正确检测到冲突");
+  
+  const conflictErrorMsg = conflictResponse.body?.error || "";
+  assert.ok(
+    isConflictError(conflictErrorMsg),
+    `[域名隔离] 同一域名冲突错误信息应该是冲突相关错误，实际错误: "${conflictErrorMsg}"`
+  );
+  
+  console.log("   ✓ 在同一域名创建大小写变体正确检测到冲突: " + conflictErrorMsg);
 
   console.log("   ✓ 所有域名隔离测试通过\n");
 }
@@ -467,7 +501,11 @@ async function testCaseInsensitiveConflictInEdit() {
     customurl: "UserOneCode"
   }, testToken);
   
-  assert.strictEqual(response1.status, 201, "用户1创建链接失败");
+  assert.strictEqual(
+    response1.status, 
+    201, 
+    `[编辑冲突检测] 用户1创建链接失败，状态码: ${response1.status}，响应: ${JSON.stringify(response1.body)}`
+  );
   console.log("   ✓ 用户1创建 UserOneCode 成功");
   
   const response2 = await makeRequest("POST", "/api/links", {
@@ -475,7 +513,11 @@ async function testCaseInsensitiveConflictInEdit() {
     customurl: "UserTwoCode"
   }, testToken2);
   
-  assert.strictEqual(response2.status, 201, "用户2创建链接失败");
+  assert.strictEqual(
+    response2.status, 
+    201, 
+    `[编辑冲突检测] 用户2创建链接失败，状态码: ${response2.status}，响应: ${JSON.stringify(response2.body)}`
+  );
   const user2LinkId = response2.body.id;
   console.log("   ✓ 用户2创建 UserTwoCode 成功");
   
@@ -494,10 +536,16 @@ async function testCaseInsensitiveConflictInEdit() {
     assert.strictEqual(
       response.status, 
       400, 
-      `编辑为他人短码的 ${testCase.desc} 应该失败，实际状态码: ${response.status}`
+      `[编辑冲突检测] 编辑为他人短码的 ${testCase.desc} (${testCase.code}) 应该返回 400，实际返回 ${response.status}，响应: ${JSON.stringify(response.body)}`
     );
     
-    console.log(`   ✓ 编辑为 ${testCase.desc} (${testCase.code}) 正确检测到与他人冲突`);
+    const errorMsg = response.body?.error || "";
+    assert.ok(
+      isConflictError(errorMsg),
+      `[编辑冲突检测] ${testCase.desc} (${testCase.code}) 错误信息应该是冲突相关错误，实际错误: "${errorMsg}"`
+    );
+    
+    console.log(`   ✓ 编辑为 ${testCase.desc} (${testCase.code}) 正确检测到与他人冲突: ${errorMsg}`);
   }
 
   console.log("   ✓ 所有编辑时与他人冲突测试通过\n");
@@ -511,7 +559,11 @@ async function testEditOnlyChangeCaseAllowed() {
     customurl: "ChangeCaseTest"
   }, testToken);
   
-  assert.strictEqual(response.status, 201, "创建测试链接失败");
+  assert.strictEqual(
+    response.status, 
+    201, 
+    `[编辑自身大小写] 创建测试链接失败，状态码: ${response.status}，响应: ${JSON.stringify(response.body)}`
+  );
   const linkId = response.body.id;
   const originalAddress = response.body.address;
   console.log(`   ✓ 创建链接 ${originalAddress} 成功`);
@@ -528,19 +580,16 @@ async function testEditOnlyChangeCaseAllowed() {
       address: testCase.code
     }, testToken);
     
-    const isSuccess = editResponse.status === 200;
-    const isSameCode = testCase.code.toLowerCase() === originalAddress.toLowerCase();
+    assert.strictEqual(
+      editResponse.status, 
+      200, 
+      `[编辑自身大小写] 编辑为 ${testCase.desc} (${testCase.code}) 应该返回 200，实际返回 ${editResponse.status}，响应: ${JSON.stringify(editResponse.body)}`
+    );
     
-    if (isSuccess) {
-      console.log(`   ✓ 编辑为 ${testCase.desc} (${testCase.code}) 成功，状态码: ${editResponse.status}`);
-    } else {
-      console.log(`   ✗ 编辑为 ${testCase.desc} (${testCase.code}) 失败，状态码: ${editResponse.status}, 错误: ${JSON.stringify(editResponse.body)}`);
-    }
-    
-    console.log(`     说明: 这是修改自身短码的大小写，应该允许`);
+    console.log(`   ✓ 编辑为 ${testCase.desc} (${testCase.code}) 成功，状态码: ${editResponse.status}`);
   }
 
-  console.log("   ✓ 所有编辑自身大小写测试完成\n");
+  console.log("   ✓ 所有编辑自身大小写测试通过\n");
 }
 
 async function cleanup() {
