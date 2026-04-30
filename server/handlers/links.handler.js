@@ -611,10 +611,7 @@ async function stats(req, res) {
   const { user } = req;
   const uuid = req.params.id;
 
-  const link = await query.link.find({
-    ...(!user.admin && { user_id: user.id }),
-    uuid
-  });
+  const link = await query.link.find({ uuid });
 
   if (!link) {
     if (req.isHTML) {
@@ -622,7 +619,16 @@ async function stats(req, res) {
       res.status(200).send("");
       return;
     }
-    throw new CustomError("Link could not be found.");
+    throw new CustomError("Link could not be found.", 404);
+  }
+
+  if (!user.admin && link.user_id !== user.id) {
+    if (req.isHTML) {
+      res.setHeader("HX-Redirect", "/404");
+      res.status(200).send("");
+      return;
+    }
+    throw new CustomError("You are not authorized to access this link's statistics.", 403);
   }
 
   const stats = await query.visit.find({ link_id: link.id }, link.visit_count);
