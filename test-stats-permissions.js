@@ -7,9 +7,9 @@ process.env.NODE_ENV = 'test';
 process.env.PORT = '3000';
 process.env.SITE_NAME = 'Kutt Test';
 process.env.DEFAULT_DOMAIN = 'localhost:3000';
-process.env.JWT_SECRET = 'test-jwt-secret-key-for-testing-purposes-only';
+process.env.JWT_SECRET = 'test-jwt-secret-key-for-testing-purposes-only-123456';
 process.env.DB_CLIENT = 'better-sqlite3';
-process.env.DB_FILENAME = 'db/test_data';
+process.env.DB_FILENAME = 'db/test_data_' + Date.now();
 process.env.LINK_LENGTH = '6';
 process.env.LINK_CUSTOM_ALPHABET = 'abcdefghkmnpqrstuvwxyzABCDEFGHKLMNPQRSTUVWXYZ23456789';
 process.env.TRUST_PROXY = 'true';
@@ -27,6 +27,28 @@ const { ROLES } = require('./server/consts');
 const bcrypt = require('bcryptjs');
 
 const TEST_PASSWORD = 'TestPass123!';
+
+const SENSITIVE_FIELDS = [
+  'lastDay', 'lastWeek', 'lastMonth', 'lastYear',
+  'stats', 'browser', 'os', 'country', 'referrer',
+  'ip', 'visits', 'views', 'total', 'br_chrome', 'br_firefox', 
+  'br_safari', 'br_edge', 'br_ie', 'br_opera', 'br_other',
+  'os_windows', 'os_macos', 'os_linux', 'os_android', 'os_ios', 'os_other'
+];
+
+function containsSensitiveData(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  
+  for (const key of SENSITIVE_FIELDS) {
+    if (obj[key] !== undefined) return true;
+  }
+  
+  for (const value of Object.values(obj)) {
+    if (typeof value === 'object' && containsSensitiveData(value)) return true;
+  }
+  
+  return false;
+}
 
 async function httpRequest(options, body = null) {
   return new Promise((resolve, reject) => {
@@ -127,9 +149,7 @@ async function createUsers() {
   const userAToken = utils.signToken(userA);
   const userBToken = utils.signToken(userB);
   
-  console.log(`    - Admin token generated`);
-  console.log(`    - User A token generated`);
-  console.log(`    - User B token generated`);
+  console.log(`    - Tokens generated for all users`);
 
   return { admin, userA, userB, adminToken, userAToken, userBToken };
 }
@@ -143,7 +163,7 @@ async function createTestLinks(users) {
     target: 'https://example.com/user-a',
     user_id: users.userA.id,
   });
-  console.log(`    - Link A created: id=${linkA.id}, uuid=${linkA.uuid}, address=${linkA.address}, user_id=${linkA.user_id}`);
+  console.log(`    - Link A: id=${linkA.id}, uuid=${linkA.uuid}, address=${linkA.address}, user_id=${linkA.user_id}`);
 
   console.log('  - Creating link for User B...');
   const linkB = await query.link.create({
@@ -151,7 +171,7 @@ async function createTestLinks(users) {
     target: 'https://example.com/user-b',
     user_id: users.userB.id,
   });
-  console.log(`    - Link B created: id=${linkB.id}, uuid=${linkB.uuid}, address=${linkB.address}, user_id=${linkB.user_id}`);
+  console.log(`    - Link B: id=${linkB.id}, uuid=${linkB.uuid}, address=${linkB.address}, user_id=${linkB.user_id}`);
 
   console.log('  - Creating visit data for Link A...');
   const now = new Date();
@@ -207,145 +227,177 @@ async function waitForServer() {
   return false;
 }
 
+async function runTest(testConfig, users, links) {
+  const { name, description, path, token, expectedStatus, expectedError, shouldHaveSensitiveData } = testConfig;
+  
+  console.log(`\n--- ${name} ---`);
+  console.log(`    Description: ${description}`);
+  console.log(`    Request: GET ${path}`);
+  console.log(`    Expected Status: ${expectedStatus}`);
+  if (expectedError) {
+    console.log(`    Expected Error: ${expectedError}`);
+  }
+  console.log(`    Expected to have sensitive data: ${shouldHaveSensitiveData}`);
+  
+  const response = await httpRequest({
+    path: path,
+    method: 'GET',
+    headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+  });
+  
+  console.log(`    Actual Status: ${response.statusCode}`);
+  console.log(`    Response Body: ${JSON.stringify(response.body).substring(0, 500)}`);
+  
+  const hasSensitive = containsSensitiveData(response.body);
+  console.log(`    Response contains sensitive data: ${hasSensitive}`);
+  
+  const passed = 
+    response.statusCode === expectedStatus &&
+    (shouldHaveSensitiveData ? hasSensitive : !hasSensitive) &&
+    (expectedError ? (response.body.error === expectedError) : true);
+  
+  console.log(`    Test Result: ${passed ? '✓ PASS' : '✗ FAIL'}`);
+  
+  return {
+    ...testConfig,
+    actualStatus: response.statusCode,
+    actualBody: response.body,
+    hasSensitiveData: hasSensitive,
+    passed
+  };
+}
+
 async function runTests(users, links) {
-  console.log('\n' + '='.repeat(60));
+  console.log('\n' + '='.repeat(70));
   console.log('=== Running API Tests ===');
-  console.log('='.repeat(60));
+  console.log('='.repeat(70));
+  
+  console.log('\n=== Test Data ===');
+  console.log(`  - Admin: id=${users.admin.id}, uuid access only`);
+  console.log(`  - User A: id=${users.userA.id}`);
+  console.log(`  - User B: id=${users.userB.id}`);
+  console.log(`  - Link A: internal id=${links.linkA.id}, uuid=${links.linkA.uuid}, address=${links.linkA.address}, owner=User A`);
+  console.log(`  - Link B: internal id=${links.linkB.id}, uuid=${links.linkB.uuid}, address=${links.linkB.address}, owner=User B`);
 
   const invalidUuid = '00000000-0000-0000-0000-000000000000';
 
-  const results = [];
-
-  console.log('\n--- Test 1: User A accessing own link stats ---');
-  console.log(`    Request: GET /api/links/${links.linkA.uuid}/stats`);
-  console.log(`    User: User A (id=${users.userA.id}), Link belongs to: User A (id=${users.userA.id})`);
-  console.log(`    Expected: 200 OK with stats data`);
-  const test1 = await httpRequest({
-    path: `/api/links/${links.linkA.uuid}/stats`,
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${users.userAToken}` }
-  });
-  console.log(`    Actual: Status=${test1.statusCode}`);
-  if (test1.statusCode === 200) {
-    console.log(`    Response contains stats: ${!!test1.body.lastDay}`);
-    console.log(`    Response contains link info: ${!!test1.body.id}`);
-    if (test1.body.lastDay && test1.body.lastDay.stats) {
-      console.log(`    Stats include: browser=${!!test1.body.lastDay.stats.browser}, os=${!!test1.body.lastDay.stats.os}, country=${!!test1.body.lastDay.stats.country}, referrer=${!!test1.body.lastDay.stats.referrer}`);
+  const testConfigs = [
+    {
+      name: 'Test 1: User A accessing own link stats (via uuid)',
+      description: 'User A requests stats for Link A (their own link) using uuid',
+      path: `/api/links/${links.linkA.uuid}/stats`,
+      token: users.userAToken,
+      expectedStatus: 200,
+      shouldHaveSensitiveData: true
+    },
+    {
+      name: 'Test 2: User A accessing User B\'s link stats (via uuid)',
+      description: 'User A requests stats for Link B (User B\'s link) using uuid - should be 403',
+      path: `/api/links/${links.linkB.uuid}/stats`,
+      token: users.userAToken,
+      expectedStatus: 403,
+      expectedError: 'You are not authorized to access this link\'s statistics.',
+      shouldHaveSensitiveData: false
+    },
+    {
+      name: 'Test 3: User A accessing User B\'s link stats (via internal link id)',
+      description: 'User A attempts to use internal link id (number) instead of uuid - should fail validation or 404/403',
+      path: `/api/links/${links.linkB.id}/stats`,
+      token: users.userAToken,
+      expectedStatus: 400,
+      expectedError: 'ID is invalid.',
+      shouldHaveSensitiveData: false
+    },
+    {
+      name: 'Test 4: User A accessing User B\'s link stats (via short address)',
+      description: 'User A attempts to use short address instead of uuid - should fail validation',
+      path: `/api/links/${links.linkB.address}/stats`,
+      token: users.userAToken,
+      expectedStatus: 400,
+      expectedError: 'ID is invalid.',
+      shouldHaveSensitiveData: false
+    },
+    {
+      name: 'Test 5: Admin accessing User A\'s link stats (via uuid)',
+      description: 'Admin requests stats for Link A (User A\'s link) using uuid - should succeed',
+      path: `/api/links/${links.linkA.uuid}/stats`,
+      token: users.adminToken,
+      expectedStatus: 200,
+      shouldHaveSensitiveData: true
+    },
+    {
+      name: 'Test 6: Admin accessing User B\'s link stats (via uuid)',
+      description: 'Admin requests stats for Link B (User B\'s link) using uuid - should succeed',
+      path: `/api/links/${links.linkB.uuid}/stats`,
+      token: users.adminToken,
+      expectedStatus: 200,
+      shouldHaveSensitiveData: true
+    },
+    {
+      name: 'Test 7: Admin accessing stats via internal link id',
+      description: 'Admin attempts to use internal link id - should fail validation',
+      path: `/api/links/${links.linkA.id}/stats`,
+      token: users.adminToken,
+      expectedStatus: 400,
+      expectedError: 'ID is invalid.',
+      shouldHaveSensitiveData: false
+    },
+    {
+      name: 'Test 8: Admin accessing stats via short address',
+      description: 'Admin attempts to use short address - should fail validation',
+      path: `/api/links/${links.linkA.address}/stats`,
+      token: users.adminToken,
+      expectedStatus: 400,
+      expectedError: 'ID is invalid.',
+      shouldHaveSensitiveData: false
+    },
+    {
+      name: 'Test 9: User A accessing non-existent link stats (invalid uuid)',
+      description: 'User A requests stats for non-existent uuid - should be 404',
+      path: `/api/links/${invalidUuid}/stats`,
+      token: users.userAToken,
+      expectedStatus: 404,
+      expectedError: 'Link could not be found.',
+      shouldHaveSensitiveData: false
+    },
+    {
+      name: 'Test 10: Admin accessing non-existent link stats (invalid uuid)',
+      description: 'Admin requests stats for non-existent uuid - should be 404',
+      path: `/api/links/${invalidUuid}/stats`,
+      token: users.adminToken,
+      expectedStatus: 404,
+      expectedError: 'Link could not be found.',
+      shouldHaveSensitiveData: false
+    },
+    {
+      name: 'Test 11: User A accessing stats with malformed id (too short)',
+      description: 'User A uses a short id instead of 36-char uuid - should fail validation',
+      path: `/api/links/123/stats`,
+      token: users.userAToken,
+      expectedStatus: 400,
+      expectedError: 'ID is invalid.',
+      shouldHaveSensitiveData: false
+    },
+    {
+      name: 'Test 12: User A accessing stats with malformed id (random string)',
+      description: 'User A uses random string instead of uuid - should fail validation',
+      path: `/api/links/not-a-uuid/stats`,
+      token: users.userAToken,
+      expectedStatus: 400,
+      expectedError: 'ID is invalid.',
+      shouldHaveSensitiveData: false
     }
-  } else {
-    console.log(`    Error: ${JSON.stringify(test1.body)}`);
+  ];
+
+  const results = [];
+  for (const config of testConfigs) {
+    const result = await runTest(config, users, links);
+    results.push(result);
   }
-  results.push({
-    test: 'User A accessing own link stats',
-    expected: '200 OK with stats data',
-    actual: `Status ${test1.statusCode}`,
-    passed: test1.statusCode === 200 && !!test1.body.lastDay
-  });
 
-  console.log('\n--- Test 2: User A accessing User B\'s link stats ---');
-  console.log(`    Request: GET /api/links/${links.linkB.uuid}/stats`);
-  console.log(`    User: User A (id=${users.userA.id}), Link belongs to: User B (id=${users.userB.id})`);
-  console.log(`    Expected: 403 Forbidden with clear error message, NO stats data`);
-  const test2 = await httpRequest({
-    path: `/api/links/${links.linkB.uuid}/stats`,
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${users.userAToken}` }
-  });
-  console.log(`    Actual: Status=${test2.statusCode}`);
-  console.log(`    Error message: ${test2.body.error || test1.rawBody}`);
-  console.log(`    Contains sensitive data (browser/os/country/referrer): ${!!test2.body.lastDay || !!test2.body.browser || !!test2.body.country}`);
-  results.push({
-    test: 'User A accessing User B\'s link stats',
-    expected: '403 Forbidden, clear error, NO stats',
-    actual: `Status ${test2.statusCode}, Error: ${test2.body.error || 'none'}`,
-    passed: test2.statusCode === 403 && !test2.body.lastDay && !test2.body.browser
-  });
-
-  console.log('\n--- Test 3: Admin accessing User A\'s link stats ---');
-  console.log(`    Request: GET /api/links/${links.linkA.uuid}/stats`);
-  console.log(`    User: Admin (role=ADMIN), Link belongs to: User A (id=${users.userA.id})`);
-  console.log(`    Expected: 200 OK with stats data`);
-  const test3 = await httpRequest({
-    path: `/api/links/${links.linkA.uuid}/stats`,
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${users.adminToken}` }
-  });
-  console.log(`    Actual: Status=${test3.statusCode}`);
-  if (test3.statusCode === 200) {
-    console.log(`    Response contains stats: ${!!test3.body.lastDay}`);
-  } else {
-    console.log(`    Error: ${JSON.stringify(test3.body)}`);
-  }
-  results.push({
-    test: 'Admin accessing User A\'s link stats',
-    expected: '200 OK with stats data',
-    actual: `Status ${test3.statusCode}`,
-    passed: test3.statusCode === 200 && !!test3.body.lastDay
-  });
-
-  console.log('\n--- Test 4: Admin accessing User B\'s link stats ---');
-  console.log(`    Request: GET /api/links/${links.linkB.uuid}/stats`);
-  console.log(`    User: Admin (role=ADMIN), Link belongs to: User B (id=${users.userB.id})`);
-  console.log(`    Expected: 200 OK with stats data`);
-  const test4 = await httpRequest({
-    path: `/api/links/${links.linkB.uuid}/stats`,
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${users.adminToken}` }
-  });
-  console.log(`    Actual: Status=${test4.statusCode}`);
-  if (test4.statusCode === 200) {
-    console.log(`    Response contains stats: ${!!test4.body.lastDay}`);
-  } else {
-    console.log(`    Error: ${JSON.stringify(test4.body)}`);
-  }
-  results.push({
-    test: 'Admin accessing User B\'s link stats',
-    expected: '200 OK with stats data',
-    actual: `Status ${test4.statusCode}`,
-    passed: test4.statusCode === 200 && !!test4.body.lastDay
-  });
-
-  console.log('\n--- Test 5: User A accessing non-existent link stats ---');
-  console.log(`    Request: GET /api/links/${invalidUuid}/stats`);
-  console.log(`    User: User A (id=${users.userA.id})`);
-  console.log(`    Expected: 404 Not Found with clear error message, NO stats data`);
-  const test5 = await httpRequest({
-    path: `/api/links/${invalidUuid}/stats`,
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${users.userAToken}` }
-  });
-  console.log(`    Actual: Status=${test5.statusCode}`);
-  console.log(`    Error message: ${test5.body.error || test5.rawBody}`);
-  console.log(`    Contains sensitive data (browser/os/country/referrer): ${!!test5.body.lastDay || !!test5.body.browser || !!test5.body.country}`);
-  results.push({
-    test: 'User A accessing non-existent link stats',
-    expected: '404 Not Found, clear error, NO stats',
-    actual: `Status ${test5.statusCode}, Error: ${test5.body.error || 'none'}`,
-    passed: test5.statusCode === 404 && !test5.body.lastDay
-  });
-
-  console.log('\n--- Test 6: Admin accessing non-existent link stats ---');
-  console.log(`    Request: GET /api/links/${invalidUuid}/stats`);
-  console.log(`    User: Admin (role=ADMIN)`);
-  console.log(`    Expected: 404 Not Found with clear error message, NO stats data`);
-  const test6 = await httpRequest({
-    path: `/api/links/${invalidUuid}/stats`,
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${users.adminToken}` }
-  });
-  console.log(`    Actual: Status=${test6.statusCode}`);
-  console.log(`    Error message: ${test6.body.error || test6.rawBody}`);
-  console.log(`    Contains sensitive data (browser/os/country/referrer): ${!!test6.body.lastDay || !!test6.body.browser || !!test6.body.country}`);
-  results.push({
-    test: 'Admin accessing non-existent link stats',
-    expected: '404 Not Found, clear error, NO stats',
-    actual: `Status ${test6.statusCode}, Error: ${test6.body.error || 'none'}`,
-    passed: test6.statusCode === 404 && !test6.body.lastDay
-  });
-
-  console.log('\n' + '='.repeat(60));
+  console.log('\n' + '='.repeat(70));
   console.log('=== Test Summary ===');
-  console.log('='.repeat(60));
+  console.log('='.repeat(70));
   
   const passed = results.filter(r => r.passed).length;
   const total = results.length;
@@ -354,31 +406,44 @@ async function runTests(users, links) {
   console.log(`Passed: ${passed}`);
   console.log(`Failed: ${total - passed}`);
   
+  console.log('\n--- Sensitive Fields Checked ---');
+  console.log(`  The following fields are considered sensitive and should NOT appear`);
+  console.log(`  in error responses (403, 404, 400):`);
+  console.log(`  - ${SENSITIVE_FIELDS.slice(0, 8).join(', ')}`);
+  console.log(`  - ${SENSITIVE_FIELDS.slice(8).join(', ')}`);
+  
   console.log('\n--- Detailed Results ---');
   results.forEach((r, i) => {
     const status = r.passed ? '✓ PASS' : '✗ FAIL';
-    console.log(`\n${i + 1}. ${r.test}`);
+    console.log(`\n${i + 1}. ${r.name}`);
     console.log(`   ${status}`);
-    console.log(`   Expected: ${r.expected}`);
-    console.log(`   Actual: ${r.actual}`);
+    console.log(`   Description: ${r.description}`);
+    console.log(`   Expected: Status=${r.expectedStatus}, Sensitive Data=${r.shouldHaveSensitiveData}`);
+    console.log(`   Actual:   Status=${r.actualStatus}, Sensitive Data=${r.hasSensitiveData}`);
+    if (!r.passed) {
+      console.log(`   Response: ${JSON.stringify(r.actualBody).substring(0, 300)}`);
+    }
   });
 
-  console.log('\n' + '='.repeat(60));
+  console.log('\n' + '='.repeat(70));
   if (passed === total) {
     console.log('=== ALL TESTS PASSED ===');
   } else {
     console.log('=== SOME TESTS FAILED ===');
   }
-  console.log('='.repeat(60));
+  console.log('='.repeat(70));
 
   return results;
 }
 
 async function main() {
+  let serverProcess = null;
+  let serverOutput = '';
+  
   try {
-    console.log('\n' + '='.repeat(60));
+    console.log('\n' + '='.repeat(70));
     console.log('=== Short Link Stats Permission Tests ===');
-    console.log('='.repeat(60));
+    console.log('='.repeat(70));
 
     await initDatabase();
 
@@ -386,26 +451,25 @@ async function main() {
 
     const links = await createTestLinks(users);
 
-    console.log('\n=== Test Data Summary ===');
-    console.log(`  - Admin: id=${users.admin.id}, email=${users.admin.email}, role=${users.admin.role}`);
-    console.log(`  - User A: id=${users.userA.id}, email=${users.userA.email}, role=${users.userA.role}`);
-    console.log(`  - User B: id=${users.userB.id}, email=${users.userB.email}, role=${users.userB.role}`);
-    console.log(`  - Link A: uuid=${links.linkA.uuid}, address=${links.linkA.address}, owner=User A (id=${links.linkA.user_id})`);
-    console.log(`  - Link B: uuid=${links.linkB.uuid}, address=${links.linkB.address}, owner=User B (id=${links.linkB.user_id})`);
-
     console.log('\n=== Starting Server ===');
-    const serverProcess = spawn('node', ['server/server.js'], {
+    serverProcess = spawn('node', ['server/server.js'], {
       cwd: __dirname,
       env: process.env,
       stdio: ['ignore', 'pipe', 'pipe']
     });
 
-    let serverOutput = '';
     serverProcess.stdout.on('data', (data) => {
-      serverOutput += data.toString();
+      const msg = data.toString();
+      serverOutput += msg;
+      console.log('[Server]', msg.trim());
     });
     serverProcess.stderr.on('data', (data) => {
-      serverOutput += data.toString();
+      const msg = data.toString();
+      serverOutput += msg;
+      console.error('[Server Error]', msg.trim());
+    });
+    serverProcess.on('error', (err) => {
+      console.error('[Server Process Error]', err);
     });
 
     const serverReady = await waitForServer();
@@ -413,13 +477,15 @@ async function main() {
     if (!serverReady) {
       console.log('\n=== Server Output ===');
       console.log(serverOutput);
-      throw new Error('Server did not start');
+      throw new Error('Server did not start in time');
     }
 
-    await runTests(users, links);
+    const results = await runTests(users, links);
 
     console.log('\n=== Stopping Server ===');
-    serverProcess.kill();
+    if (serverProcess) {
+      serverProcess.kill();
+    }
 
     console.log('\n=== Cleanup ===');
     try {
@@ -433,11 +499,28 @@ async function main() {
     }
 
     console.log('\n=== Test Complete ===');
+    
+    const allPassed = results.every(r => r.passed);
+    if (!allPassed) {
+      process.exit(1);
+    }
 
   } catch (error) {
     console.error('\n=== Error ===');
-    console.error(error);
+    console.error(error.message);
     console.error(error.stack);
+    
+    if (serverProcess) {
+      try { serverProcess.kill(); } catch(e) {}
+    }
+    
+    try {
+      const dbPath = path.join(__dirname, process.env.DB_FILENAME);
+      if (fs.existsSync(dbPath)) {
+        fs.unlinkSync(dbPath);
+      }
+    } catch (e) {}
+    
     process.exit(1);
   }
 }
