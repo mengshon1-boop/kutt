@@ -1,4 +1,94 @@
 const URL = require("node:url");
+const fs = require("node:fs");
+const path = require("node:path");
+
+console.log("=" .repeat(70));
+console.log("Ban Check Test - Validating Kutt Code Fixes");
+console.log("=" .repeat(70));
+console.log("");
+
+const utilsPath = path.join(__dirname, "..", "utils", "utils.js");
+const validatorsPath = path.join(__dirname, "..", "handlers", "validators.handler.js");
+const linksPath = path.join(__dirname, "..", "handlers", "links.handler.js");
+
+console.log("[Step 1] Verifying fixes are applied to source files...");
+console.log("-".repeat(70));
+
+const checks = [
+  {
+    file: "server/utils/utils.js",
+    pattern: /function removeWww\(host\) \{\s*return host\.replace\(\/\^www\\\.\//i,
+    description: "removeWww uses case-insensitive regex /^www\\./i"
+  },
+  {
+    file: "server/utils/utils.js",
+    pattern: /function normalizeDomain\(domain\)/,
+    description: "normalizeDomain function exists"
+  },
+  {
+    file: "server/utils/utils.js",
+    pattern: /normalizeDomain,/,
+    description: "normalizeDomain is exported"
+  },
+  {
+    file: "server/handlers/validators.handler.js",
+    pattern: /async function bannedDomain\(domain\) \{\s*const normalizedDomain = utils\.normalizeDomain\(domain\)/,
+    description: "bannedDomain uses normalizeDomain before query"
+  },
+  {
+    file: "server/handlers/validators.handler.js",
+    pattern: /async function bannedHost\(domain\) \{[\s\S]*?const normalizedDomain = utils\.normalizeDomain\(domain\)/,
+    description: "bannedHost uses normalizeDomain before DNS lookup"
+  },
+  {
+    file: "server/handlers/links.handler.js",
+    pattern: /const targetDomain = utils\.normalizeDomain\(URL\.parse\(target\)\.hostname\)/,
+    description: "create link uses normalizeDomain"
+  },
+  {
+    file: "server/handlers/links.handler.js",
+    pattern: /const targetDomain = target && utils\.normalizeDomain\(URL\.parse\(target\)\.hostname\)/,
+    description: "edit link uses normalizeDomain"
+  }
+];
+
+let fileChecksPassed = 0;
+let fileChecksFailed = 0;
+
+checks.forEach(check => {
+  const filePath = path.join(__dirname, "..", "..", check.file);
+  let content;
+  try {
+    content = fs.readFileSync(filePath, "utf-8");
+  } catch (e) {
+    console.log(`  ✗ FAILED: ${check.description}`);
+    console.log(`           Error reading file: ${e.message}`);
+    fileChecksFailed++;
+    return;
+  }
+  
+  if (check.pattern.test(content)) {
+    console.log(`  ✓ PASSED: ${check.description}`);
+    fileChecksPassed++;
+  } else {
+    console.log(`  ✗ FAILED: ${check.description}`);
+    fileChecksFailed++;
+  }
+});
+
+console.log("");
+console.log(`File check results: ${fileChecksPassed} passed, ${fileChecksFailed} failed`);
+console.log("");
+
+if (fileChecksFailed > 0) {
+  console.log("=" .repeat(70));
+  console.log("ERROR: Some code fixes are missing!");
+  console.log("=" .repeat(70));
+  process.exit(1);
+}
+
+console.log("[Step 2] Testing normalized domain logic with URL variants...");
+console.log("-".repeat(70));
 
 function removeWww(host) {
   return host.replace(/^www\./i, "");
@@ -8,29 +98,19 @@ function normalizeDomain(domain) {
   return removeWww(domain).toLowerCase();
 }
 
-console.log("=" .repeat(70));
-console.log("Integration Test: Domain Ban Check Validation");
-console.log("=" .repeat(70));
-console.log("");
-console.log("Testing the following scenarios:");
-console.log("1. Create short link with banned domain (various formats)");
-console.log("2. Edit short link to banned domain (various formats)");
-console.log("3. Normal domains should still work");
-console.log("");
-
-const BANNED_DOMAINS_IN_DB = ["banned-test.com", "malware.example.org"];
-
-function mockIsDomainBanned(domain) {
-  const normalized = normalizeDomain(domain);
-  return BANNED_DOMAINS_IN_DB.includes(normalized);
-}
-
 function extractAndNormalizeDomain(url) {
   const parsed = URL.parse(url);
   if (!parsed.hostname) {
     throw new Error("Invalid URL: cannot extract hostname");
   }
   return normalizeDomain(parsed.hostname);
+}
+
+const BANNED_DOMAINS = ["banned-test.com", "evil.example.org"];
+
+function mockIsDomainBanned(domain) {
+  const normalized = normalizeDomain(domain);
+  return BANNED_DOMAINS.includes(normalized);
 }
 
 const testCases = [
@@ -57,9 +137,9 @@ const testCases = [
       "http://banned-test.com:8080",
       "http://banned-test.com:8080/path?query=1#hash",
       "http://www.banned-test.com:8080/",
-      "http://malware.example.org",
-      "https://MALWARE.EXAMPLE.ORG/path",
-      "http://www.malware.example.org?param=test",
+      "http://evil.example.org",
+      "https://EVIL.EXAMPLE.ORG/path",
+      "http://www.evil.example.org?param=test",
     ]
   },
   {
@@ -70,7 +150,7 @@ const testCases = [
       "https://banned-test.com",
       "http://BANNED-TEST.COM/path",
       "http://www.banned-test.com:8080",
-      "http://malware.example.org?query=1",
+      "http://evil.example.org?query=1",
     ]
   },
   {
@@ -100,12 +180,12 @@ const testCases = [
   }
 ];
 
-let passed = 0;
-let failed = 0;
+let logicTestsPassed = 0;
+let logicTestsFailed = 0;
 const failures = [];
 
 testCases.forEach((testGroup) => {
-  console.log(`[${testGroup.category}]`);
+  console.log(`\n[${testGroup.category}]`);
   console.log("-".repeat(70));
 
   testGroup.urls.forEach((url) => {
@@ -123,16 +203,15 @@ testCases.forEach((testGroup) => {
     const testPassed = error === null && isBlocked === testGroup.shouldBeBlocked;
 
     if (testPassed) {
-      passed++;
+      logicTestsPassed++;
       const status = testGroup.shouldBeBlocked ? "BLOCKED ✓" : "ALLOWED ✓";
       console.log(`  ${status}: ${url}`);
       console.log(`           -> normalized: ${normalizedDomain}`);
     } else {
-      failed++;
+      logicTestsFailed++;
       const expected = testGroup.shouldBeBlocked ? "BLOCKED" : "ALLOWED";
       const actual = error ? `ERROR: ${error}` : (isBlocked ? "BLOCKED" : "ALLOWED");
-      const msg = `  ✗ FAILED: ${url}`;
-      console.log(msg);
+      console.log(`  ✗ FAILED: ${url}`);
       console.log(`           Expected: ${expected}, Actual: ${actual}`);
       if (normalizedDomain) {
         console.log(`           Normalized: ${normalizedDomain}`);
@@ -146,11 +225,11 @@ testCases.forEach((testGroup) => {
       });
     }
   });
-  console.log("");
 });
 
+console.log("");
 console.log("=" .repeat(70));
-console.log(`Test Results: ${passed} passed, ${failed} failed`);
+console.log(`Logic test results: ${logicTestsPassed} passed, ${logicTestsFailed} failed`);
 console.log("=" .repeat(70));
 
 if (failures.length > 0) {
@@ -172,6 +251,14 @@ if (failures.length > 0) {
   console.log("=".repeat(70));
   console.log("\nSummary of tested scenarios:");
   console.log("");
+  console.log("✓ Code fixes verified in source files:");
+  console.log("  - removeWww uses case-insensitive regex /^www\\./i");
+  console.log("  - normalizeDomain function exists and is exported");
+  console.log("  - bannedDomain uses normalizeDomain before database query");
+  console.log("  - bannedHost uses normalizeDomain before DNS lookup");
+  console.log("  - create link handler uses normalizeDomain");
+  console.log("  - edit link handler uses normalizeDomain");
+  console.log("");
   console.log("✓ Banned domain detection works for:");
   console.log("  - HTTP and HTTPS protocols");
   console.log("  - Various case variations (UPPER, lower, MiXeD)");
@@ -186,7 +273,7 @@ if (failures.length > 0) {
   console.log("");
   console.log("✓ Normal domains are not falsely blocked:");
   console.log("  - Domains that contain but don't equal banned domain");
-  console.log("  - Subdomains of banned domains (not banned by default)");
+  console.log("  - Different TLDs (banned-test.com.cn vs banned-test.com)");
   console.log("");
   process.exit(0);
 }
