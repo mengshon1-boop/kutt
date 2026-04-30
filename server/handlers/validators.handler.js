@@ -92,7 +92,17 @@ const createLink = [
       });
       req.body.fetched_domain = domain || null;
 
-      if (!domain) return Promise.reject();
+      if (!domain) {
+        const domainExists = await query.domain.find({ address });
+        if (domainExists && domainExists.banned) {
+          return Promise.reject("Domain is banned.");
+        }
+        return Promise.reject();
+      }
+      
+      if (domain.banned) {
+        return Promise.reject("Domain is banned.");
+      }
     })
     .withMessage("You can't use this domain.")
 ];
