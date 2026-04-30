@@ -502,8 +502,9 @@ const deleteUserByAdmin = [
 ];
 
 async function bannedDomain(domain) {
+  const normalizedDomain = utils.normalizeDomain(domain);
   const isBanned = await query.domain.find({
-    address: domain,
+    address: normalizedDomain,
     banned: true
   });
 
@@ -516,7 +517,8 @@ async function bannedHost(domain) {
   let isBanned;
 
   try {
-    const dnsRes = await dnsLookup(domain);
+    const normalizedDomain = utils.normalizeDomain(domain);
+    const dnsRes = await dnsLookup(normalizedDomain);
 
     if (!dnsRes || !dnsRes.address) return;
 

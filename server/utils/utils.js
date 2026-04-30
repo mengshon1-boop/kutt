@@ -349,7 +349,11 @@ function sleep(ms) {
 }
 
 function removeWww(host) {
-  return host.replace("www.", "");
+  return host.replace(/^www\./i, "");
+};
+
+function normalizeDomain(domain) {
+  return removeWww(domain).toLowerCase();
 };
 
 function registerHandlebarsHelpers() {
@@ -420,6 +424,7 @@ module.exports = {
   getShortURL,
   getStatsPeriods,
   isAdmin,
+  normalizeDomain,
   parseBooleanQuery,
   parseDatetime,
   parseTimestamps,
