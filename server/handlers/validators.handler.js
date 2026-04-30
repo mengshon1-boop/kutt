@@ -95,16 +95,15 @@ const createLink = [
       if (!domain) {
         const domainExists = await query.domain.find({ address });
         if (domainExists && domainExists.banned) {
-          return Promise.reject("Domain is banned.");
+          throw new Error("Domain is banned.");
         }
-        return Promise.reject();
+        throw new Error("You can't use this domain.");
       }
       
       if (domain.banned) {
-        return Promise.reject("Domain is banned.");
+        throw new Error("Domain is banned.");
       }
     })
-    .withMessage("You can't use this domain.")
 ];
 
 const editLink = [
