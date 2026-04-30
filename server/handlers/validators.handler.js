@@ -92,9 +92,18 @@ const createLink = [
       });
       req.body.fetched_domain = domain || null;
 
-      if (!domain) return Promise.reject();
+      if (!domain) {
+        const domainExists = await query.domain.find({ address });
+        if (domainExists && domainExists.banned) {
+          throw new Error("Domain is banned.");
+        }
+        throw new Error("You can't use this domain.");
+      }
+      
+      if (domain.banned) {
+        throw new Error("Domain is banned.");
+      }
     })
-    .withMessage("You can't use this domain.")
 ];
 
 const editLink = [
