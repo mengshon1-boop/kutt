@@ -100,7 +100,7 @@ async function create(req, res) {
   const { reuse, password, customurl, description, target, fetched_domain, expire_in } = req.body;
   const domain_id = fetched_domain ? fetched_domain.id : null;
   
-  const targetDomain = utils.removeWww(URL.parse(target).hostname);
+  const targetDomain = utils.normalizeDomain(URL.parse(target).hostname);
   
   const tasks = await Promise.all([
     reuse &&
@@ -207,7 +207,7 @@ async function edit(req, res) {
 
   const { address, target, description, expire_in, password } = req.body;
   
-  const targetDomain = target && utils.removeWww(URL.parse(target).hostname);
+  const targetDomain = target && utils.normalizeDomain(URL.parse(target).hostname);
   const domain_id = link.domain_id || null;
 
   const tasks = await Promise.all([
@@ -300,7 +300,7 @@ async function editAdmin(req, res) {
 
   const { address, target, description, expire_in, password } = req.body;
   
-  const targetDomain = target && utils.removeWww(URL.parse(target).hostname);
+  const targetDomain = target && utils.normalizeDomain(URL.parse(target).hostname);
   const domain_id = link.domain_id || null;
 
   const tasks = await Promise.all([
